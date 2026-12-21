@@ -548,7 +548,7 @@ class Interp {
 				setVar(id, v);
 			}
 		} else {
-			var obj = resolve(id, doException, false);
+			var obj = resolve(id, doException, false, false);
 			if (obj != null && obj is Property) {
 				var prop:Property = cast obj;
 				return prop.set(v, isBypassAccessor);
@@ -860,10 +860,10 @@ class Interp {
 				}
 			}
 		}
-		return resolve(id, doException, allowProperty);
+		return resolve(id, doException, allowProperty, false);
 	}
 
-	public function resolve(id:String, doException:Bool = true, allowProperty:Bool = true):Dynamic {
+	public function resolve(id:String, doException:Bool = true, allowProperty:Bool = true, checkLocals:Bool = true):Dynamic {
 		if (id == null)
 			return null;
 		// StringTools.trim is O(1) on the leading/trailing whitespace and returns the original
@@ -876,9 +876,11 @@ class Interp {
 			return superClass == null ? customClass.hget('superConstructor') : superClass;
 		}
 
-		var l = locals.get(id);
-		if(l != null) {
-			return getProperty(l.r, id, allowProperty);
+		if (checkLocals) {
+			var l = locals.get(id);
+			if(l != null) {
+				return getProperty(l.r, id, allowProperty);
+			}
 		}
 
 		if(cacheValid) {

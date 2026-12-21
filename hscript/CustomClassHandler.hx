@@ -92,6 +92,9 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 				fields.remove(e);
 			}
 		}
+
+		__interp.locals.clear();
+		__interp.declared.resize(0);
 	}
 
 	public function hnew(args:Array<Dynamic>):Dynamic 

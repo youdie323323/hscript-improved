@@ -89,6 +89,13 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 				@:privateAccess __interp.variableCache.cache(nf, VCustomClass);
 		}
 
+		// Field declarations evaluated via exprReturn() leave depth-0 entries in __interp.locals;
+		// clear them so VM methods read/write live field values in __interp.variables instead of stale initializers.
+		@:privateAccess {
+			__interp.locals.clear();
+			__interp.declared.resize(0);
+		}
+
 		__interp.scriptObject = this;
 
 		initializing = true;
@@ -144,7 +151,11 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 			}
 			customClass.__upperClass = this;
 			__superClass = customClass;
-			@:privateAccess for (f in getSuperFields()) __interp.__instanceFields.set(f, true);
+			@:privateAccess {
+				for (f in getSuperFields()) __interp.__instanceFields.set(f, true);
+				__interp.variableCache.invalidate();
+				__interp._vmCacheVersion++;
+			}
 		} else {
 			if(__cachedFieldSet != null)
 				UnsafeReflect.setField(__class.cl, "__cachedFieldSet", __cachedFieldSet);
@@ -163,7 +174,11 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 				fieldMap.array();
 			}
 			this.__real_fields = disallowCopy;
-			@:privateAccess for (f in disallowCopy) __interp.__instanceFields.set(f, true);
+			@:privateAccess {
+				for (f in disallowCopy) __interp.__instanceFields.set(f, true);
+				__interp.variableCache.invalidate();
+				__interp._vmCacheVersion++;
+			}
 			__superClass.__real_fields = this.__real_fields;
 			__superClass.__class__fields = this.__class__fields;
 			__superClass.__interp = this.__interp;
