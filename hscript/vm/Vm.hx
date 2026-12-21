@@ -425,7 +425,7 @@ class Vm {
 				switch (loc) {
 					case VLocal:
 						if (!(v is Property)) {
-							if (v != null && (Std.isOfType(v, Class) || Std.isOfType(v, Enum) || Reflect.isFunction(v))) {
+							if (v != null && (Std.isOfType(v, Class) || Std.isOfType(v, Enum))) {
 								tset(ic.gKinds, nameIdx, GlobalCacheKind.G_CONST_VAL);
 								dset(ic.gValues, nameIdx, v);
 							} else {

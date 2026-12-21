@@ -12,6 +12,11 @@ private typedef LocalVar = {
 	var isCell:Bool;
 }
 
+private typedef ScopeSave = {
+	var savedLocals:Int;
+	var savedRegTop:Int;
+}
+
 private typedef LoopCtx = {
 	var breakPatches:Array<Int>;
 	var continuePatches:Array<Int>;
@@ -366,19 +371,17 @@ class Compiler {
 		return idx;
 	}
 
-	function pushScope():Int {
+	function pushScope():ScopeSave {
 		scopeDepth++;
-		return locals.length;
+		return {savedLocals: locals.length, savedRegTop: regTop};
 	}
 
-	function popScope(savedLocals:Int):Void {
+	function popScope(saved:ScopeSave):Void {
 		scopeDepth--;
-		while (locals.length > savedLocals) {
+		while (locals.length > saved.savedLocals) {
 			locals.pop();
 		}
-		// Reclaim registers above highest active local
-		var minTop = locals.length > 0 ? locals[locals.length - 1].reg + 1 : 0;
-		if (regTop > minTop) regTop = minTop;
+		regTop = saved.savedRegTop;
 	}
 
 	function compileFunctionBody(params:Array<Argument>, body:Expr, name:Null<String>):Proto {
@@ -538,14 +541,19 @@ class Compiler {
 				var last = el.length - 1;
 				for (i in 0...el.length) {
 					var savedReg = regTop;
+					var localsBefore = locals.length;
 					if (i == last) {
 						compileExpr(el[i], dst, true);
 					} else {
 						var tmp = allocReg();
 						compileExpr(el[i], tmp, false);
 					}
-					var minTop = locals.length > 0 ? locals[locals.length - 1].reg + 1 : 0;
-					regTop = savedReg > minTop ? savedReg : minTop;
+					if (locals.length == localsBefore) {
+						regTop = savedReg;
+					} else {
+						var minTop = locals[locals.length - 1].reg + 1;
+						regTop = savedReg > minTop ? savedReg : minTop;
+					}
 				}
 			default:
 				compileExpr(e, dst, true);
@@ -633,21 +641,21 @@ class Compiler {
 					freeTo(saved);
 				} else {
 					// Compile initializer BEFORE declaring local so `var x = x + 1` reads outer `x`
-					var saved = regTop;
 					var initReg = allocReg();
 					if (initExpr != null) {
 						compileExpr(initExpr, initReg, true);
 					} else {
 						emit(OpCode.abc(OP_LOAD_NULL, initReg, 0, 0));
 					}
-					var lv = declareLocal(n);
-					if (lv.isCell) {
+					var isCell = capturedNames.exists(n);
+					if (isCell) {
+						var lv = declareLocal(n, true);
 						emit(OpCode.abc(OP_NEW_CELL, lv.reg, initReg, 0));
-					} else if (lv.reg != initReg) {
-						emit(OpCode.abc(OP_MOVE, lv.reg, initReg, 0));
+						regTop = lv.reg + 1;
+					} else {
+						locals.push({name: n, reg: initReg, scopeDepth: scopeDepth, isCell: false});
+						regTop = initReg + 1;
 					}
-					// Keep lv.reg allocated, reclaim temps above lv.reg
-					if (regTop > lv.reg + 1) regTop = lv.reg + 1;
 				}
 				if (needResult) emit(OpCode.abc(OP_LOAD_NULL, dst, 0, 0));
 
@@ -656,21 +664,25 @@ class Compiler {
 					if (needResult) emit(OpCode.abc(OP_LOAD_NULL, dst, 0, 0));
 					return;
 				}
-				var savedLocals = pushScope();
+				var savedScope = pushScope();
 				var last = el.length - 1;
 				for (i in 0...el.length) {
 					var savedReg = regTop;
+					var localsBefore = locals.length;
 					if (i == last) {
 						compileExpr(el[i], dst, needResult);
 					} else {
 						var tmp = allocReg();
 						compileExpr(el[i], tmp, false);
 					}
-					// Only free temporaries above active locals
-					var minTop = locals.length > 0 ? locals[locals.length - 1].reg + 1 : 0;
-					regTop = savedReg > minTop ? savedReg : minTop;
+					if (locals.length == localsBefore) {
+						regTop = savedReg;
+					} else {
+						var minTop = locals[locals.length - 1].reg + 1;
+						regTop = savedReg > minTop ? savedReg : minTop;
+					}
 				}
-				popScope(savedLocals);
+				popScope(savedScope);
 
 			case EField(objExpr, f, safe):
 				compileFieldGet(e, objExpr, f, safe == true, dst);
@@ -1646,16 +1658,20 @@ class Compiler {
 								bodyJumps.push(emitJump(OP_JMP, 0));
 								patchJump(jmpNoMatch, code.length);
 							default:
+								var savedV = regTop;
 								var tmp = allocReg();
 								compileExpr(v, tmp, true);
 								emit(OpCode.abc(OP_EQ, tmp, tmp, valReg));
 								bodyJumps.push(emitJump(OP_JMP_TRUE, tmp));
+								freeTo(savedV);
 						}
 					default:
+						var savedV = regTop;
 						var tmp = allocReg();
 						compileExpr(v, tmp, true);
 						emit(OpCode.abc(OP_EQ, tmp, tmp, valReg));
 						bodyJumps.push(emitJump(OP_JMP_TRUE, tmp));
+						freeTo(savedV);
 				}
 			}
 
