@@ -36,6 +36,9 @@ class Compiler {
 
 	var code:Array<Int> = [];
 	var consts:Array<Dynamic> = [];
+	var constTags:Array<Int> = [];
+	var constInts:Array<Int> = [];
+	var constFloats:Array<Float> = [];
 	var constIntMap:Map<Int, Int> = new Map();
 	var constStrMap:Map<String, Int> = new Map();
 	var names:Array<String> = [];
@@ -44,6 +47,7 @@ class Compiler {
 	var exprs:Array<Expr> = [];
 	var upvalues:Array<UpvalueDesc> = [];
 	var tryTable:Array<TryHandler> = [];
+	var methodIcCount:Int = 0;
 
 	var locals:Array<LocalVar> = [];
 	var topLevelVars:Map<String, Bool> = new Map();
@@ -70,6 +74,9 @@ class Compiler {
 			var p = new Proto();
 			p.code = Vector.fromArrayCopy([OpCode.abc(OP_RETURN_NULL, 0, 0, 0)]);
 			p.consts = new Vector(0);
+			p.constTags = new Vector(0);
+			p.constInts = new Vector(0);
+			p.constFloats = new Vector(0);
 			p.names = new Vector(0);
 			p.protos = new Vector(0);
 			p.exprs = new Vector(0);
@@ -225,23 +232,41 @@ class Compiler {
 	}
 
 	function patchJump(jmpPc:Int, targetPc:Int):Void {
+		var ins = code[jmpPc];
+		if (OpCode.getOp(ins) == OP_JMP_CMP) {
+			// 2-word fused jump: offset sits in code[jmpPc + 1], relative to pc after reading offset (jmpPc + 2)
+			code[jmpPc + 1] = targetPc - (jmpPc + 2);
+			return;
+		}
 		var offset = targetPc - (jmpPc + 1);
 		if (offset < -32768 || offset > 32767) throw new CompileFallback();
-		var ins = code[jmpPc];
 		code[jmpPc] = OpCode.asbx(OpCode.getOp(ins), OpCode.getA(ins), offset);
 	}
 
+	function addConstInt(iv:Int):Int {
+		var existing = constIntMap.get(iv);
+		if (existing != null) return existing;
+		var idx = consts.length;
+		if (idx >= 65535) throw new CompileFallback();
+		consts.push(iv);
+		constTags.push(RegTag.T_INT);
+		constInts.push(iv);
+		constFloats.push(iv);
+		constIntMap.set(iv, idx);
+		return idx;
+	}
+
+	function addConstFloat(fv:Float):Int {
+		var idx = consts.length;
+		if (idx >= 65535) throw new CompileFallback();
+		consts.push(fv);
+		constTags.push(RegTag.T_FLOAT);
+		constInts.push(0);
+		constFloats.push(fv);
+		return idx;
+	}
+
 	function addConst(v:Dynamic):Int {
-		if (v is Int) {
-			var iv:Int = v;
-			var existing = constIntMap.get(iv);
-			if (existing != null) return existing;
-			var idx = consts.length;
-			if (idx >= 65535) throw new CompileFallback();
-			consts.push(iv);
-			constIntMap.set(iv, idx);
-			return idx;
-		}
 		if (v is String) {
 			var sv:String = v;
 			var existing = constStrMap.get(sv);
@@ -249,12 +274,24 @@ class Compiler {
 			var idx = consts.length;
 			if (idx >= 65535) throw new CompileFallback();
 			consts.push(sv);
+			constTags.push(RegTag.T_DYN);
+			constInts.push(0);
+			constFloats.push(0.0);
 			constStrMap.set(sv, idx);
 			return idx;
+		}
+		if (v is Int) {
+			return addConstInt(Std.int(v));
+		}
+		if (v is Float) {
+			return addConstFloat((v : Float));
 		}
 		var idx = consts.length;
 		if (idx >= 65535) throw new CompileFallback();
 		consts.push(v);
+		constTags.push(RegTag.T_DYN);
+		constInts.push(0);
+		constFloats.push(0.0);
 		return idx;
 	}
 
@@ -384,12 +421,16 @@ class Compiler {
 		var p = new Proto();
 		p.code = Vector.fromArrayCopy(code);
 		p.consts = Vector.fromArrayCopy(consts);
+		p.constTags = Vector.fromArrayCopy(constTags);
+		p.constInts = Vector.fromArrayCopy(constInts);
+		p.constFloats = Vector.fromArrayCopy(constFloats);
 		p.names = Vector.fromArrayCopy(names);
 		p.protos = Vector.fromArrayCopy(protos);
 		p.exprs = Vector.fromArrayCopy(exprs);
 		p.upvalues = Vector.fromArrayCopy(upvalues);
 		p.tryTable = Vector.fromArrayCopy(tryTable);
 		p.maxRegs = maxRegs;
+		p.methodIcCount = methodIcCount;
 		p.name = name;
 		p.origin = origin;
 		p.lineStarts = Vector.fromArrayCopy(lineStarts);
@@ -1231,6 +1272,7 @@ class Compiler {
 				}
 				emit(OpCode.abc(OP_CALL_METHOD, dst, base, argc));
 				emit(addName(f) | (safe == true ? (1 << 30) : 0));
+				emit(methodIcCount++);
 				if (jmpNull >= 0) {
 					var jmpEnd = emitJump(OP_JMP, 0);
 					patchJump(jmpNull, code.length);
@@ -1248,6 +1290,44 @@ class Compiler {
 		freeTo(saved);
 	}
 
+	/** Emit a conditional jump: if `jumpOnTrue` is false, jumps when `cond` is NOT true; else jumps when `cond` IS true. Uses fused OP_JMP_CMP for comparisons! */
+	function emitCondJump(cond:Expr, jumpOnTrue:Bool):Int {
+		var unwrapped = cond;
+		while (unwrapped != null) {
+			switch (Tools.expr(unwrapped)) {
+				case EParent(inner): unwrapped = inner;
+				default: break;
+			}
+		}
+		switch (Tools.expr(unwrapped)) {
+			case EBinop(op, e1, e2):
+				var cmpKind = switch (op) {
+					case OpEq: 0;
+					case OpNeq: 1;
+					case OpLt: 2;
+					case OpLte: 3;
+					case OpGt: 4;
+					case OpGte: 5;
+					default: -1;
+				};
+				if (cmpKind >= 0) {
+					var saved = regTop;
+					var r1 = evalToReg(e1);
+					var r2 = evalToReg(e2);
+					var pc = emit(OpCode.abc(OP_JMP_CMP, cmpKind | (jumpOnTrue ? 8 : 0), r1, r2));
+					emit(0); // signed 32-bit offset placeholder
+					freeTo(saved);
+					return pc;
+				}
+			default:
+		}
+		var saved = regTop;
+		var rCond = evalToReg(cond);
+		var pc = emitJump(jumpOnTrue ? OP_JMP_TRUE : OP_JMP_FALSE, rCond);
+		freeTo(saved);
+		return pc;
+	}
+
 	function compileIf(cond:Expr, e1:Expr, e2:Null<Expr>, dst:Int, needResult:Bool):Void {
 		var folded = tryFoldConst(cond);
 		if (folded != null) {
@@ -1260,10 +1340,7 @@ class Compiler {
 			}
 			return;
 		}
-		var saved = regTop;
-		var rCond = evalToReg(cond);
-		var jmpFalse = emitJump(OP_JMP_FALSE, rCond);
-		freeTo(saved);
+		var jmpFalse = emitCondJump(cond, false);
 
 		compileExpr(e1, dst, needResult);
 		if (e2 != null || needResult) {
@@ -1282,10 +1359,7 @@ class Compiler {
 
 	function compileWhile(cond:Expr, body:Expr):Void {
 		var loopStart = code.length;
-		var saved = regTop;
-		var rCond = evalToReg(cond);
-		var jmpExit = emitJump(OP_JMP_FALSE, rCond);
-		freeTo(saved);
+		var jmpExit = emitCondJump(cond, false);
 
 		var loop:LoopCtx = {
 			breakPatches: [],
@@ -1327,11 +1401,8 @@ class Compiler {
 		var condPc = code.length;
 		for (cp in loop.continuePatches) patchJump(cp, condPc);
 
-		var saved = regTop;
-		var rCond = evalToReg(cond);
-		var backJmp = emitJump(OP_JMP_TRUE, rCond);
+		var backJmp = emitCondJump(cond, true);
 		patchJump(backJmp, loopStart);
-		freeTo(saved);
 
 		var endPc = code.length;
 		for (bp in loop.breakPatches) patchJump(bp, endPc);
@@ -1488,6 +1559,7 @@ class Compiler {
 					compileExpr(item, base + 1, true);
 					emit(OpCode.abc(OP_CALL_METHOD, base + 1, base, 1));
 					emit(pushName);
+					emit(methodIcCount++);
 				}
 				freeTo(saved);
 				return;

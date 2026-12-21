@@ -15,8 +15,8 @@ enum abstract OpCode(Int) from Int to Int {
 	var OP_LOAD_NULL = 2;       // R[A] = null
 	var OP_LOAD_TRUE = 3;       // R[A] = true
 	var OP_LOAD_FALSE = 4;      // R[A] = false
-	var OP_LOAD_INT = 5;        // R[A] = sBx (small signed 16-bit int)
-	var OP_LOAD_K = 6;          // R[A] = consts[Bx]
+	var OP_LOAD_INT = 5;        // R[A] = sBx (unboxed Int)
+	var OP_LOAD_K = 6;          // R[A] = consts[Bx] (unboxed Int/Float or Dynamic)
 
 	// Upvalues (captured locals)
 	var OP_NEW_CELL = 7;        // R[A] = new UpvalueCell(R[B])  (if B == 255 -> null)
@@ -25,26 +25,21 @@ enum abstract OpCode(Int) from Int to Int {
 	var OP_GET_UPVAL = 10;      // R[A] = upvals[B].val
 	var OP_SET_UPVAL = 11;      // upvals[A].val = R[B]
 
-	// Globals / ScriptObject / Static / CustomClass variables
-	var OP_GET_GLOBAL = 12;     // R[A] = resolve(names[Bx], doException=true)
-	var OP_GET_GLOBAL_OPT = 13; // R[A] = resolve(names[Bx], doException=false)
-	var OP_SET_GLOBAL = 14;     // assignGlobal(names[Bx], R[A])  (R[A] updated with result)
+	// Globals / ScriptObject / Static / CustomClass variables (uses per-Interp GlobalCache indexed by Bx!)
+	var OP_GET_GLOBAL = 12;     // R[A] = resolveGlobalCached(Bx, doException=true)
+	var OP_GET_GLOBAL_OPT = 13; // R[A] = resolveGlobalCached(Bx, doException=false)
+	var OP_SET_GLOBAL = 14;     // assignGlobalCached(Bx, R[A])
 	var OP_DEF_GLOBAL = 15;     // define top-level var names[Bx] = R[A] (flags in next word)
 
 	// Fields
-	var OP_GET_FIELD = 16;      // R[A] = get(R[B], names[C]) (or next word if wide; actually use ABx + extra or ABC with names)
-	var OP_GET_FIELD_SAFE = 17; // R[A] = R[B] == null ? null : get(R[B], names[C])
-	var OP_SET_FIELD = 18;      // set(R[A], names[B], R[C])
-	var OP_SET_FIELD_SAFE = 19; // if (R[A] != null) set(R[A], names[B], R[C])
-	var OP_GET_FIELD_K = 20;    // 2-word: [A, B, flags] + [nameIdx] (supports >255 field names)
-	var OP_SET_FIELD_K = 21;    // 2-word: [A(obj), C(val), safe] + [nameIdx]
-	var OP_GET_TYPE_PATH = 22;  // R[A] = resolveTypePath(names[Bx]) (fallback for flixel.FlxG etc.)
+	var OP_GET_FIELD_K = 20;    // 2-word: [A, B, safe] + [nameIdx]
+	var OP_SET_FIELD_K = 21;    // 2-word: [A(obj), B(val), safe] + [nameIdx]
 
 	// Indexing (Array / Map)
 	var OP_GET_INDEX = 23;      // R[A] = indexGet(R[B], R[C])
 	var OP_SET_INDEX = 24;      // indexSet(R[A], R[B], R[C])
 
-	// Binary ops (R[A] = R[B] op R[C])
+	// Binary ops (R[A] = R[B] op R[C]) - unboxed fast paths!
 	var OP_ADD = 25;
 	var OP_SUB = 26;
 	var OP_MUL = 27;
@@ -63,16 +58,16 @@ enum abstract OpCode(Int) from Int to Int {
 	var OP_GT = 40;
 	var OP_GTE = 41;
 	var OP_IS_TYPE = 42;        // R[A] = checkIsType(R[B], R[C])
-	var OP_IS_PRIM = 43;        // R[A] = checkIsPrim(R[B], C: 0=Int,1=Float,2=Bool,3=String,4=Dynamic,5=Class,6=IMap)
+	var OP_IS_PRIM = 43;        // R[A] = checkIsPrim(R[B], C)
 	var OP_NEW_INT_ITER = 44;   // R[A] = new IntIterator(R[B], R[C])
 
-	// Specialized fast integer ops
-	var OP_ADD_INT_K = 45;      // R[A] = R[A] + sBx  (fast i += 1, i++, i--)
+	// Specialized fast integer/float immediate add
+	var OP_ADD_INT_K = 45;      // R[A] += sBx (unboxed!)
 
 	// Unary ops
 	var OP_NOT = 46;            // R[A] = (R[B] != true)
-	var OP_NEG = 47;            // R[A] = -R[B]
-	var OP_BNOT = 48;           // R[A] = ~R[B]
+	var OP_NEG = 47;            // R[A] = -R[B] (unboxed!)
+	var OP_BNOT = 48;           // R[A] = ~R[B] (unboxed!)
 	var OP_TO_BOOL = 49;        // R[A] = (R[B] == true)
 
 	// Control flow
@@ -81,23 +76,24 @@ enum abstract OpCode(Int) from Int to Int {
 	var OP_JMP_TRUE = 52;       // if (R[A] == true) pc += sBx
 	var OP_JMP_NULL = 53;       // if (R[A] == null) pc += sBx
 	var OP_JMP_NOT_NULL = 54;   // if (R[A] != null) pc += sBx
-	var OP_JMP_WIDE = 55;       // 2-word: pc += nextWord (signed 32-bit)
 
-	// Specialized integer range for-loop: for (v in start...end)
-	// R[A] = idx (int), R[A+1] = end (int)
-	var OP_FOR_INT_PREP = 56;   // R[A] = (R[A]:Int); R[A+1] = (R[A+1]:Int); if (R[A] >= R[A+1]) pc += sBx
-	var OP_FOR_INT_STEP = 57;   // var next = (R[A]:Int) + 1; R[A] = next; if (next < (R[A+1]:Int)) pc += sBx
+	// Fused compare-and-jump (2-word: [A(cmpKind), B(r1), C(r2)] + [signed 32-bit offset])
+	// cmpKind: 0=EQ, 1=NEQ, 2=LT, 3=LTE, 4=GT, 5=GTE (jumps if comparison is FALSE!)
+	//          8=EQ, 9=NEQ, 10=LT, 11=LTE, 12=GT, 13=GTE (jumps if comparison is TRUE!)
+	var OP_JMP_CMP = 55;
+
+	// Specialized unboxed integer range for-loop: for (v in start...end)
+	var OP_FOR_INT_PREP = 56;   // iregs[A] = start; iregs[A+1] = end; if (start >= end) pc += sBx
+	var OP_FOR_INT_STEP = 57;   // var next = iregs[A] + 1; iregs[A] = next; if (next < iregs[A+1]) pc += sBx
 
 	// General iterator / fast Array for-loop
-	// R[A] = iterState (Array or Iterator), R[A+1] = index/flag (-1 for generic Iterator, >=0 for Array)
-	var OP_ITER_INIT = 58;      // init iterator from R[A]; B = allowKeyValue (0/1)
-	var OP_ITER_NEXT = 59;      // step iterator at R[A], store val in R[A+2] (if kv: key in R[A+2], val in R[A+3]); if done pc += sBx
-	var OP_ITER_NEXT_KV = 60;   // key-value version
+	var OP_ITER_INIT = 58;
+	var OP_ITER_NEXT = 59;
+	var OP_ITER_NEXT_KV = 60;
 
 	// Calls & Constructors
-	// Args are placed in contiguous registers R[B+1 .. B+C]
 	var OP_CALL = 61;           // R[A] = call(null, R[B], R[B+1..B+C])
-	var OP_CALL_METHOD = 62;    // 2-word: [A(dst), B(objReg), C(argc)] + [nameIdx | (safe << 31)]
+	var OP_CALL_METHOD = 62;    // 3-word: [A(dst), B(objReg), C(argc)] + [nameIdx | (safe << 30)] + [icSlot]
 	var OP_NEW = 63;            // 2-word: [A(dst), B(argBase), C(argc)] + [classNameIdx]
 
 	// Closures & Return
@@ -108,18 +104,16 @@ enum abstract OpCode(Int) from Int to Int {
 	// Collections & Objects
 	var OP_NEW_ARRAY = 67;      // R[A] = [R[B] .. R[B+C-1]]
 	var OP_NEW_OBJECT = 68;     // R[A] = {}
-	var OP_SET_OBJ_FIELD = 69;  // 2-word: [A(obj), B(val), 0] + [nameIdx]  (UnsafeReflect.setField)
-	var OP_NEW_MAP = 70;        // R[A] = buildMap(R[B .. B+2*C-1]) (C pairs of key,val)
+	var OP_SET_OBJ_FIELD = 69;  // 2-word: [A(obj), B(val), 0] + [nameIdx]
+	var OP_NEW_MAP = 70;        // R[A] = buildMap(R[B .. B+2*C-1])
 
 	// Exceptions, Cast, Meta, Switch, Fallback
 	var OP_THROW = 71;          // throw R[A]
 	var OP_CAST = 72;           // R[A] = castCustomClass(R[B])
 	var OP_SET_BYPASS = 73;     // interp.isBypassAccessor = (A != 0)
-	var OP_MATCH_ENUM = 74;     // 2-word: [A(valReg), B(dstBase), C(argc)] + [ctorNameIdx] -> sets R[A+...], jumps if no match? Uses sBx in next word
+	var OP_MATCH_ENUM = 74;     // 2-word: [A(valReg), B(dstBase), C(argc)] + [ctorNameIdx]
 	var OP_EXEC_AST = 75;       // R[A] = interp.expr(proto.exprs[Bx])
-
-	// Fast field get with package-path fallback (for non-local ident chains like flixel.FlxG)
-	var OP_GET_FIELD_PATH = 76; // 2-word: [A(dst), B(objReg), C(safe)] + [fieldNameIdx] + [fullPathNameIdx] (3-word)
+	var OP_GET_FIELD_PATH = 76; // 3-word: [A(dst), B(objReg), C(flag)] + [fieldNameIdx] + [fullPathNameIdx]
 
 	// Packing helpers
 	public static inline var MAX_SBX:Int = 32767;

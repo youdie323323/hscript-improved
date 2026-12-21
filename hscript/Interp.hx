@@ -128,15 +128,37 @@ class Interp {
 		}
 		hasScriptObject = v != null;
 		if (variableCache != null) variableCache.invalidate();
+		_vmCacheVersion++;
 		return scriptObject = v;
 	}
 
 	/** When true (default), executes scripts via the register-based bytecode VM. */
 	public var useBytecode:Bool = true;
-	var _vmFramePool:Array<Array<Dynamic>> = [];
+	var _vmFramePool:Array<VmFrame> = [];
 	var _vmClosures:ObjectMap<Dynamic, VmClosure> = new ObjectMap();
+	var _vmProtoCaches:ObjectMap<Proto, ProtoInlineCache> = new ObjectMap();
+	var _vmArgsPool1:Array<Array<Dynamic>> = [];
+	var _vmArgsPool2:Array<Array<Dynamic>> = [];
+	var _vmArgsPool3:Array<Array<Dynamic>> = [];
+	var _vmArgsPool4:Array<Array<Dynamic>> = [];
+	var _vmCacheVersion:Int = 1;
 	var _vmProto:Null<Proto> = null;
 	var _vmPc:Int = 0;
+	var _vmRetTag:Int = 0;
+	var _vmRetInt:Int = 0;
+	var _vmRetFloat:Float = 0.0;
+	var _vmRetDyn:Dynamic = null;
+
+	inline function getProtoIc(proto:Proto):ProtoInlineCache {
+		var ic = _vmProtoCaches.get(proto);
+		if (ic == null) {
+			ic = new ProtoInlineCache(proto.names.length, proto.methodIcCount, _vmCacheVersion);
+			_vmProtoCaches.set(proto, ic);
+		} else if (ic.version != _vmCacheVersion) {
+			ic.reset(_vmCacheVersion);
+		}
+		return ic;
+	}
 
 	var inCustomClass(default, null):Bool = false;
 
@@ -254,8 +276,14 @@ class Interp {
 		customClasses.clear();
 		usingHandler.clear();
 		_vmClosures.clear();
+		_vmProtoCaches.clear();
 		_vmFramePool.resize(0);
+		_vmArgsPool1.resize(0);
+		_vmArgsPool2.resize(0);
+		_vmArgsPool3.resize(0);
+		_vmArgsPool4.resize(0);
 		_vmProto = null;
+		_vmRetDyn = null;
 		invalidateCache();
 		scriptObject = null;
 	}
@@ -994,6 +1022,7 @@ class Interp {
 		//varLocationCache.clear();
 		//__typeResolveCache.clear();
 		variableCache.invalidate();
+		_vmCacheVersion++;
 		cacheValid = true;
 	}
 
