@@ -36,27 +36,48 @@ class Vm {
 			execFromHaxe(interp, proto, null, null, 0);
 			return boxReturn(interp);
 		} catch (e:Error) {
+			interp._vmErrProto = null;
 			if (interp.errorHandler != null) {
 				interp.errorHandler(e);
 			} else {
+				#if hl
+				hl.Api.rethrow(e);
+				#elseif cpp
+				cpp.Lib.rethrow(e);
+				#else
 				throw e;
+				#end
 			}
 			return null;
 		} catch (e:Dynamic) {
-			var errStr = interp.printCallStack ? Std.string(e) + "\n" + haxe.CallStack.toString(haxe.CallStack.exceptionStack(true)) : Std.string(e);
 			if (interp.errorHandler != null) {
-				#if hscriptPos
-				var line = interp._vmProto != null ? interp._vmProto.getLine(interp._vmPc) : 0;
-				var origin = interp._vmProto != null ? interp._vmProto.origin : "hscript";
-				interp.errorHandler(new Error(ECustom(errStr), 0, 0, origin, line));
-				#else
-				interp.errorHandler(Error.ECustom(errStr));
-				#end
+				reportBoundaryError(interp, proto, e);
 			} else {
+				interp._vmErrProto = null;
+				#if hl
+				hl.Api.rethrow(e);
+				#elseif cpp
+				cpp.Lib.rethrow(e);
+				#else
 				throw e;
+				#end
 			}
 			return null;
 		}
+	}
+
+	/** Returns true if interp is currently suspended inside an active user try/catch handler. */
+	static function isInActiveTry(interp:Interp):Bool {
+		var p = interp._vmProto;
+		if (p == null) return false;
+		var tt = p.tryTable;
+		if (tt.length == 0) return false;
+		var failPc = interp._vmPc;
+		for (i in 0...tt.length) {
+			var h = tt[i];
+			if (!h.isBypassCleanup && failPc >= h.startPc && failPc < h.endPc) return true;
+		}
+		return false;
 	}
 
 	/** Call a VmClosure from Haxe with an Array<Dynamic> of arguments. */
@@ -68,14 +89,56 @@ class Vm {
 			return interp.exprReturn(proto.fallbackExpr);
 		}
 		var argc = args == null ? 0 : args.length;
-		if (argc < proto.minParams) {
-			var str = "Invalid number of parameters. Got " + argc + ", required " + proto.minParams;
-			if (proto.name != null)
-				str += " for function '" + proto.name + "'";
-			vmError(interp, proto, 0, ECustom(str));
+		try {
+			if (argc < proto.minParams) {
+				var str = "Invalid number of parameters. Got " + argc + ", required " + proto.minParams;
+				if (proto.name != null)
+					str += " for function '" + proto.name + "'";
+				vmError(interp, proto, 0, ECustom(str));
+			}
+			execFromHaxe(interp, proto, closure.upvalues, args, argc);
+		} catch (e:Error) {
+			if (interp.errorHandler == null || isInActiveTry(interp)) {
+				if (interp.errorHandler == null) interp._vmErrProto = null;
+				#if hl
+				hl.Api.rethrow(e);
+				#elseif cpp
+				cpp.Lib.rethrow(e);
+				#else
+				throw e;
+				#end
+			}
+			interp._vmErrProto = null;
+			interp.errorHandler(e);
+			return null;
+		} catch (e:Dynamic) {
+			if (interp.errorHandler == null || isInActiveTry(interp)) {
+				if (interp.errorHandler == null) interp._vmErrProto = null;
+				#if hl
+				hl.Api.rethrow(e);
+				#elseif cpp
+				cpp.Lib.rethrow(e);
+				#else
+				throw e;
+				#end
+			}
+			reportBoundaryError(interp, proto, e);
+			return null;
 		}
-		execFromHaxe(interp, proto, closure.upvalues, args, argc);
 		return boxReturn(interp);
+	}
+
+	/** Mirrors Interp.exprReturn: routes a non-hscript error escaping to Haxe into errorHandler with the failing script line. */
+	static function reportBoundaryError(interp:Interp, proto:Proto, e:Dynamic):Void {
+		var p = interp._vmErrProto != null ? interp._vmErrProto : proto;
+		var pc = interp._vmErrProto != null ? interp._vmErrPc : 0;
+		interp._vmErrProto = null;
+		var errStr = interp.printCallStack ? Std.string(e) + "\n" + haxe.CallStack.toString(haxe.CallStack.exceptionStack(true)) : Std.string(e);
+		#if hscriptPos
+		interp.errorHandler(new Error(ECustom(errStr), 0, 0, p.origin, p.getLine(pc)));
+		#else
+		interp.errorHandler(Error.ECustom(errStr));
+		#end
 	}
 
 	/** Create a Haxe-callable Function backed by a VmClosure, registered for zero-alloc VM-to-VM calls. */
@@ -578,6 +641,7 @@ class Vm {
 	static function runFrame(interp:Interp, proto:Proto, upvalues:Null<Vector<UpvalueCell>>, frame:VmFrame, frameSize:Int):Void {
 		final prevProto = interp._vmProto;
 		final prevPc = interp._vmPc;
+		if (prevProto == null) interp._vmErrProto = null;
 		final ic = interp.getProtoIc(proto);
 		interp._vmProto = proto;
 
@@ -586,11 +650,17 @@ class Vm {
 			try {
 				execLoop(interp, proto, upvalues, frame, ic, 0);
 			} catch (err:Dynamic) {
+				if (interp._vmErrProto == null) {
+					interp._vmErrProto = proto;
+					interp._vmErrPc = interp._vmPc;
+				}
 				interp._vmProto = prevProto;
 				interp._vmPc = prevPc;
 				releaseFrame(interp, frame, frameSize);
 				#if hl
 				hl.Api.rethrow(err);
+				#elseif cpp
+				cpp.Lib.rethrow(err);
 				#else
 				throw err;
 				#end
@@ -619,6 +689,7 @@ class Vm {
 							interp.isBypassAccessor = h.savedBypass;
 						} else {
 							setAuto(frame.tags, frame.iregs, frame.fregs, frame.regs, h.errReg, err);
+							interp._vmErrProto = null;
 							startPc = h.catchPc;
 							caught = true;
 							break;
@@ -626,11 +697,17 @@ class Vm {
 					}
 				}
 				if (caught) continue;
+				if (interp._vmErrProto == null) {
+					interp._vmErrProto = proto;
+					interp._vmErrPc = failPc;
+				}
 				interp._vmProto = prevProto;
 				interp._vmPc = prevPc;
 				releaseFrame(interp, frame, frameSize);
 				#if hl
 				hl.Api.rethrow(err);
+				#elseif cpp
+				cpp.Lib.rethrow(err);
 				#else
 				throw err;
 				#end
@@ -729,6 +806,7 @@ class Vm {
 					} else if (gk == GlobalCacheKind.G_LOCAL) {
 						setAuto(tags, iregs, fregs, regs, a, interp.variables.get(nget(names, nameIdx)));
 					} else if (gk == GlobalCacheKind.G_SCRIPT_OBJ) {
+						interp._vmPc = pc - 1;
 						var id = nget(names, nameIdx);
 						var obj = interp.scriptObject;
 						setAuto(tags, iregs, fregs, regs, a, interp.isBypassAccessor ? UnsafeReflect.field(obj, id) : UnsafeReflect.getProperty(obj, id));
@@ -753,6 +831,7 @@ class Vm {
 					} else if (gk == GlobalCacheKind.G_LOCAL) {
 						setAuto(tags, iregs, fregs, regs, a, interp.variables.get(nget(names, nameIdx)));
 					} else {
+						interp._vmPc = pc - 1;
 						setAuto(tags, iregs, fregs, regs, a, interp.resolveGlobal(nget(names, nameIdx), false));
 					}
 
@@ -818,6 +897,7 @@ class Vm {
 							vmError(interp, proto, pc - 2, EInvalidAccess(fieldName));
 						}
 					} else if (!interp.useRedirects && !interp.isBypassAccessor && AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
+						interp._vmPc = pc - 2;
 						var v = UnsafeReflect.getProperty(obj, fieldName);
 						if (v == null) {
 							var cls = Type.getClass(obj);
@@ -847,6 +927,7 @@ class Vm {
 							vmError(interp, proto, pc - 3, EUnknownVariable(fullPath));
 						}
 					} else if (!interp.useRedirects && !interp.isBypassAccessor && AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
+						interp._vmPc = pc - 3;
 						var v = UnsafeReflect.getProperty(obj, fieldName);
 						if (v == null) {
 							var cls = Type.getClass(obj);
@@ -872,6 +953,7 @@ class Vm {
 							vmError(interp, proto, pc - 2, EInvalidAccess(fieldName));
 						}
 					} else if (!interp.useRedirects && !interp.isBypassAccessor && AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
+						interp._vmPc = pc - 2;
 						var val = getBoxed(tags, iregs, fregs, regs, valReg);
 						#if cpp
 						untyped __cpp__('{0}->__SetField({1}, {2}, ::hx::paccAlways)', obj, fieldName, val);
@@ -1244,6 +1326,7 @@ class Vm {
 							pc += ((ins >>> 16) & 0xFFFF) - 32768;
 						}
 					} else {
+						interp._vmPc = pc - 1;
 						var it:Iterator<Dynamic> = cast dget(regs, a);
 						if (it.hasNext()) {
 							setAuto(tags, iregs, fregs, regs, a + 2, it.next());
@@ -1265,6 +1348,7 @@ class Vm {
 							pc += ((ins >>> 16) & 0xFFFF) - 32768;
 						}
 					} else {
+						interp._vmPc = pc - 1;
 						var it:Iterator<Dynamic> = cast dget(regs, a);
 						if (it.hasNext()) {
 							var pair:Dynamic = it.next();

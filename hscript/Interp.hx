@@ -148,6 +148,9 @@ class Interp {
 	var _vmRetInt:Int = 0;
 	var _vmRetFloat:Float = 0.0;
 	var _vmRetDyn:Dynamic = null;
+	/** Innermost frame/pc where a non-caught error originated (for line info at the Haxe boundary). */
+	var _vmErrProto:Null<Proto> = null;
+	var _vmErrPc:Int = 0;
 
 	inline function getProtoIc(proto:Proto):ProtoInlineCache {
 		var ic = _vmProtoCaches.get(proto);
@@ -284,6 +287,8 @@ class Interp {
 		_vmArgsPool4.resize(0);
 		_vmProto = null;
 		_vmRetDyn = null;
+		_vmErrProto = null;
+		_vmErrPc = 0;
 		invalidateCache();
 		scriptObject = null;
 	}
@@ -671,25 +676,7 @@ class Interp {
 		if (fn == null) return null;
 		final vc = _vmClosures.get(fn);
 		if (vc != null) {
-			try {
-				return Vm.callClosureFromHaxe(vc, args);
-			} catch (e:Error) {
-				if (errorHandler != null) errorHandler(e);
-				else throw e;
-				return null;
-			} catch (e:Dynamic) {
-				var errStr = printCallStack ? Std.string(e) + "\n" + CallStack.toString(CallStack.exceptionStack(true)) : Std.string(e);
-				if (errorHandler != null) {
-					#if hscriptPos
-					var line = _vmProto != null ? _vmProto.getLine(_vmPc) : 0;
-					var origin = _vmProto != null ? _vmProto.origin : "hscript";
-					errorHandler(new Error(ECustom(errStr), 0, 0, origin, line));
-					#else
-					errorHandler(Error.ECustom(errStr));
-					#end
-				} else throw e;
-				return null;
-			}
+			return Vm.callClosureFromHaxe(vc, args);
 		}
 		if (Reflect.isFunction(fn))
 			return Reflect.callMethod(null, fn, args == null ? _EMPTY_ARGS : args);
