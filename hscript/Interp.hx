@@ -1069,6 +1069,7 @@ class Interp {
 		customClasses.set(toSetName, cls);
 		variableCache.removeCache(toSetName); // a previously-cached VNotFound must not shadow the newly registered class
 		variableCache.removeType(toSetName);
+		_vmCacheVersion++;
 		if(hasAlias) {
 			customClasses.set(oldName, cls); // Allow usage in the same module
 			variableCache.removeCache(oldName);
@@ -1172,6 +1173,7 @@ class Interp {
 					// clear cache
 					variableCache.removeCache(varName);
 					variableCache.removeType(varName);
+					_vmCacheVersion++;
 					
 					return;
 				}
@@ -1213,9 +1215,15 @@ class Interp {
 					}
 				}
 				variables.set(toSetName, enumThingy);
+				variableCache.removeCache(toSetName);
+				variableCache.removeType(toSetName);
+				_vmCacheVersion++;
 			} else { //Standard class
 				if(isUsing) setUsing(toSetName, cl);
 				variables.set(toSetName, cl);
+				variableCache.removeCache(toSetName);
+				variableCache.removeType(toSetName);
+				_vmCacheVersion++;
 			}
 		}
 	}
@@ -1278,6 +1286,9 @@ class Interp {
 				UnsafeReflect.setField(enumObj, fieldName, fieldValue);
 			}
 			variables.set(enumName, enumObj);
+			variableCache.removeCache(enumName);
+			variableCache.removeType(enumName);
+			_vmCacheVersion++;
 		} else {
 			var enumThingy:HEnum = {};
 			var enumName = en.name;
@@ -1341,6 +1352,9 @@ class Interp {
 			}
 
 			variables.set(en.name, enumThingy);
+			variableCache.removeCache(en.name);
+			variableCache.removeType(en.name);
+			_vmCacheVersion++;
 		}
 	}
 
@@ -2221,11 +2235,15 @@ class Interp {
 		if(isBypassAccessor) {
 			#if cpp
 			v = untyped __cpp__('{0}->__Field({1}, ::hx::paccNever)', o, f);
-			if (v == null && useRedirects)
-				v = Reflect.field(cls, f);
+			if (v == null) {
+				if (cls == null) cls = Type.getClass(o);
+				if (cls != null) v = Reflect.field(cls, f);
+			}
 			#else
-			if ((v = UnsafeReflect.field(o, f)) == null && useRedirects)
-				v = Reflect.field(cls, f);
+			if ((v = UnsafeReflect.field(o, f)) == null) {
+				if (cls == null) cls = Type.getClass(o);
+				if (cls != null) v = Reflect.field(cls, f);
+			}
 			#end
 		}
 
@@ -2233,16 +2251,22 @@ class Interp {
 			#if php
 			// https://github.com/HaxeFoundation/haxe/issues/4915
 			try {
-				if ((v = UnsafeReflect.getProperty(o, f)) == null && useRedirects)
-					v = Reflect.getProperty(cls, f);
+				if ((v = UnsafeReflect.getProperty(o, f)) == null) {
+					if (cls == null) cls = Type.getClass(o);
+					if (cls != null) v = Reflect.getProperty(cls, f);
+				}
 			}
 			catch(e:Dynamic) {
-				if ((v = UnsafeReflect.field(o, f)) == null && useRedirects)
-					v = Reflect.field(cls, f);
+				if ((v = UnsafeReflect.field(o, f)) == null) {
+					if (cls == null) cls = Type.getClass(o);
+					if (cls != null) v = Reflect.field(cls, f);
+				}
 			}
 			#else
-			if ((v = UnsafeReflect.getProperty(o, f)) == null && useRedirects)
-				v = Reflect.getProperty(cls, f);
+			if ((v = UnsafeReflect.getProperty(o, f)) == null) {
+				if (cls == null) cls = Type.getClass(o);
+				if (cls != null) v = Reflect.getProperty(cls, f);
+			}
 			#end
 		}
 		return v;

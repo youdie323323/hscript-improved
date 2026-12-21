@@ -105,7 +105,7 @@ enum abstract OpCode(Int) from Int to Int {
 	var OP_NEW_ARRAY = 67;      // R[A] = [R[B] .. R[B+C-1]]
 	var OP_NEW_OBJECT = 68;     // R[A] = {}
 	var OP_SET_OBJ_FIELD = 69;  // 2-word: [A(obj), B(val), 0] + [nameIdx]
-	var OP_NEW_MAP = 70;        // R[A] = buildMap(R[B .. B+2*C-1])
+	var OP_NEW_MAP = 70;        // 2-word: [A(dst), B(base), C(count)] + [keyHint: 0=auto, 1=String, 2=Int, 3=Enum, 4=Object]
 
 	// Exceptions, Cast, Meta, Switch, Fallback
 	var OP_THROW = 71;          // throw R[A]

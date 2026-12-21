@@ -364,7 +364,7 @@ class Vm {
 		}
 	}
 
-	static function buildMapFromFrame(tags:Array<Int>, iregs:Array<Int>, fregs:Array<Float>, regs:Array<Dynamic>, base:Int, count:Int):Dynamic {
+	static function buildMapFromFrame(tags:Array<Int>, iregs:Array<Int>, fregs:Array<Float>, regs:Array<Dynamic>, base:Int, count:Int, keyHint:Int):Dynamic {
 		var isAllString = true;
 		var isAllInt = true;
 		var isAllObject = true;
@@ -386,6 +386,15 @@ class Vm {
 				if (isAllInt && !(k is Int)) isAllInt = false;
 				if (isAllObject && !Reflect.isObject(k)) isAllObject = false;
 				if (isAllEnum && !Reflect.isEnumValue(k)) isAllEnum = false;
+			}
+		}
+		if (keyHint != 0) {
+			isAllString = isAllString && (keyHint == 1);
+			isAllInt = isAllInt && (keyHint == 2);
+			isAllEnum = isAllEnum && (keyHint == 3);
+			isAllObject = isAllObject && (keyHint == 4);
+			if (!isAllString && !isAllInt && !isAllObject && !isAllEnum) {
+				isAllObject = true;
 			}
 		}
 		var map:IMap<Dynamic, Dynamic> = if (isAllInt)
@@ -809,7 +818,12 @@ class Vm {
 							vmError(interp, proto, pc - 2, EInvalidAccess(fieldName));
 						}
 					} else if (!interp.useRedirects && !interp.isBypassAccessor && AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
-						setAuto(tags, iregs, fregs, regs, a, UnsafeReflect.getProperty(obj, fieldName));
+						var v = UnsafeReflect.getProperty(obj, fieldName);
+						if (v == null) {
+							var cls = Type.getClass(obj);
+							if (cls != null) v = UnsafeReflect.getProperty(cls, fieldName);
+						}
+						setAuto(tags, iregs, fregs, regs, a, v);
 					} else {
 						interp._vmPc = pc - 2;
 						setAuto(tags, iregs, fregs, regs, a, interp.get(obj, fieldName));
@@ -833,7 +847,12 @@ class Vm {
 							vmError(interp, proto, pc - 3, EUnknownVariable(fullPath));
 						}
 					} else if (!interp.useRedirects && !interp.isBypassAccessor && AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
-						setAuto(tags, iregs, fregs, regs, a, UnsafeReflect.getProperty(obj, fieldName));
+						var v = UnsafeReflect.getProperty(obj, fieldName);
+						if (v == null) {
+							var cls = Type.getClass(obj);
+							if (cls != null) v = UnsafeReflect.getProperty(cls, fieldName);
+						}
+						setAuto(tags, iregs, fregs, regs, a, v);
 					} else {
 						interp._vmPc = pc - 3;
 						setAuto(tags, iregs, fregs, regs, a, interp.get(obj, fieldName));
@@ -1317,7 +1336,10 @@ class Vm {
 								res = UnsafeReflect.callMethodSafe(obj, calledFn, args);
 							} else if (AccessBehaviourCache.behaviourKindOf(obj) == NORMAL) {
 								calledFn = UnsafeReflect.getProperty(obj, methodName);
-								if (calledFn != null && Std.isOfType(obj, Class)) {
+								if (calledFn == null) {
+									var cls = Type.getClass(obj);
+									if (cls != null) calledFn = UnsafeReflect.getProperty(cls, methodName);
+								} else if (Std.isOfType(obj, Class)) {
 									dset(mObjs, icSlot, obj);
 									dset(mFns, icSlot, calledFn);
 								}
@@ -1404,7 +1426,8 @@ class Vm {
 					var dst = (ins >>> 8) & 0xFF;
 					var base = (ins >>> 16) & 0xFF;
 					var count = (ins >>> 24) & 0xFF;
-					setDyn(tags, regs, dst, buildMapFromFrame(tags, iregs, fregs, regs, base, count));
+					var keyHint = cget(code, pc++);
+					setDyn(tags, regs, dst, buildMapFromFrame(tags, iregs, fregs, regs, base, count, keyHint));
 
 				case OP_THROW:
 					interp._vmPc = pc - 1;
@@ -1459,6 +1482,9 @@ class Vm {
 					var astExpr = proto.exprs[(ins >>> 16) & 0xFFFF];
 					var res = interp.expr(astExpr);
 					interp._vmProto = proto;
+					if (ic.version != interp._vmCacheVersion) {
+						ic.reset(interp._vmCacheVersion);
+					}
 					setAuto(tags, iregs, fregs, regs, dst, res);
 
 				default:

@@ -814,14 +814,16 @@ class Compiler {
 				compileTry(tryExpr, errName, catchExpr, dst, needResult);
 
 			case EObject(fl):
-				emit(OpCode.abc(OP_NEW_OBJECT, dst, 0, 0));
 				var saved = regTop;
+				var objReg = allocReg();
+				emit(OpCode.abc(OP_NEW_OBJECT, objReg, 0, 0));
 				var vReg = allocReg();
 				for (f in fl) {
 					compileExpr(f.e, vReg, true);
-					emit(OpCode.abc(OP_SET_OBJ_FIELD, dst, vReg, 0));
+					emit(OpCode.abc(OP_SET_OBJ_FIELD, objReg, vReg, 0));
 					emit(addName(f.name));
 				}
+				if (dst != objReg) emit(OpCode.abc(OP_MOVE, dst, objReg, 0));
 				freeTo(saved);
 
 			case ESwitch(subj, cases, defExpr):
@@ -928,32 +930,42 @@ class Compiler {
 				return;
 
 			case OpBoolAnd:
-				compileExpr(e1, dst, true);
-				var jmpFalse = emitJump(OP_JMP_FALSE, dst);
-				compileExpr(e2, dst, true);
-				emit(OpCode.abc(OP_TO_BOOL, dst, dst, 0));
+				var saved = regTop;
+				var tmp = allocReg();
+				compileExpr(e1, tmp, true);
+				var jmpFalse = emitJump(OP_JMP_FALSE, tmp);
+				compileExpr(e2, tmp, true);
+				emit(OpCode.abc(OP_TO_BOOL, dst, tmp, 0));
 				var jmpEnd = emitJump(OP_JMP, 0);
 				patchJump(jmpFalse, code.length);
 				emit(OpCode.abc(OP_LOAD_FALSE, dst, 0, 0));
 				patchJump(jmpEnd, code.length);
+				freeTo(saved);
 				return;
 
 			case OpBoolOr:
-				compileExpr(e1, dst, true);
-				var jmpTrue = emitJump(OP_JMP_TRUE, dst);
-				compileExpr(e2, dst, true);
-				emit(OpCode.abc(OP_TO_BOOL, dst, dst, 0));
+				var saved = regTop;
+				var tmp = allocReg();
+				compileExpr(e1, tmp, true);
+				var jmpTrue = emitJump(OP_JMP_TRUE, tmp);
+				compileExpr(e2, tmp, true);
+				emit(OpCode.abc(OP_TO_BOOL, dst, tmp, 0));
 				var jmpEnd = emitJump(OP_JMP, 0);
 				patchJump(jmpTrue, code.length);
 				emit(OpCode.abc(OP_LOAD_TRUE, dst, 0, 0));
 				patchJump(jmpEnd, code.length);
+				freeTo(saved);
 				return;
 
 			case OpNcoal:
-				compileExpr(e1, dst, true);
-				var jmpNotNull = emitJump(OP_JMP_NOT_NULL, dst);
-				compileExpr(e2, dst, true);
+				var saved = regTop;
+				var tmp = allocReg();
+				compileExpr(e1, tmp, true);
+				var jmpNotNull = emitJump(OP_JMP_NOT_NULL, tmp);
+				compileExpr(e2, tmp, true);
 				patchJump(jmpNotNull, code.length);
+				if (dst != tmp) emit(OpCode.abc(OP_MOVE, dst, tmp, 0));
+				freeTo(saved);
 				return;
 
 			case OpIs:
@@ -1035,18 +1047,20 @@ class Compiler {
 				}
 
 			case EField(objExpr, f, safe):
-				var vReg = needResult ? dst : allocReg();
+				var vReg = allocReg();
 				compileExpr(rhs, vReg, true);
 				var rObj = evalToReg(objExpr);
 				emit(OpCode.abc(OP_SET_FIELD_K, rObj, vReg, safe == true ? 1 : 0));
 				emit(addName(f));
+				if (needResult && dst != vReg) emit(OpCode.abc(OP_MOVE, dst, vReg, 0));
 
 			case EArray(arrExpr, idxExpr):
-				var vReg = needResult ? dst : allocReg();
+				var vReg = allocReg();
 				compileExpr(rhs, vReg, true);
 				var rArr = evalToReg(arrExpr);
 				var rIdx = evalToReg(idxExpr);
 				emit(OpCode.abc(OP_SET_INDEX, rArr, rIdx, vReg));
+				if (needResult && dst != vReg) emit(OpCode.abc(OP_MOVE, dst, vReg, 0));
 
 			default:
 				throw new CompileFallback();
@@ -1122,11 +1136,12 @@ class Compiler {
 						emit(OpCode.abc(OP_SET_UPVAL, up, cur, 0));
 						if (needResult && dst != cur) emit(OpCode.abc(OP_MOVE, dst, cur, 0));
 					} else {
-						var cur = needResult ? dst : allocReg();
+						var cur = allocReg();
 						var nameIdx = addName(id);
 						emit(OpCode.abx(OP_GET_GLOBAL, cur, nameIdx));
 						emitCompoundMath(op, cur, rhs, cur);
 						emit(OpCode.abx(OP_SET_GLOBAL, cur, nameIdx));
+						if (needResult && dst != cur) emit(OpCode.abc(OP_MOVE, dst, cur, 0));
 					}
 				}
 
@@ -1137,12 +1152,13 @@ class Compiler {
 					jmpNull = emitJump(OP_JMP_NULL, rObj);
 				}
 				var nameIdx = addName(f);
-				var cur = needResult ? dst : allocReg();
+				var cur = allocReg();
 				emit(OpCode.abc(OP_GET_FIELD_K, cur, rObj, 0));
 				emit(nameIdx);
 				emitCompoundMath(op, cur, rhs, cur);
 				emit(OpCode.abc(OP_SET_FIELD_K, rObj, cur, 0));
 				emit(nameIdx);
+				if (needResult && dst != cur) emit(OpCode.abc(OP_MOVE, dst, cur, 0));
 				if (jmpNull >= 0) {
 					var jmpEnd = emitJump(OP_JMP, 0);
 					patchJump(jmpNull, code.length);
@@ -1153,10 +1169,11 @@ class Compiler {
 			case EArray(arrExpr, idxExpr):
 				var rArr = evalToReg(arrExpr);
 				var rIdx = evalToReg(idxExpr);
-				var cur = needResult ? dst : allocReg();
+				var cur = allocReg();
 				emit(OpCode.abc(OP_GET_INDEX, cur, rArr, rIdx));
 				emitCompoundMath(op, cur, rhs, cur);
 				emit(OpCode.abc(OP_SET_INDEX, rArr, rIdx, cur));
+				if (needResult && dst != cur) emit(OpCode.abc(OP_MOVE, dst, cur, 0));
 
 			default:
 				throw new CompileFallback();
@@ -1522,57 +1539,95 @@ class Compiler {
 
 	function compileArrayOrMapDecl(fullNode:Expr, arr:Array<Expr>, wantedType:Null<CType>, dst:Int):Void {
 		var isMap = false;
+		var keyHint = 0; // 0=auto, 1=String, 2=Int, 3=Enum, 4=Object
 		if (wantedType != null) {
 			isMap = switch (wantedType) {
 				case CTPath(["Map"], [_, _]) | CTPath(["StringMap"], [_]) | CTPath(["IntMap"], [_]) | CTPath(["ObjectMap"], [_]) | CTPath(["EnumMap"], [_]): true;
 				default: false;
 			};
+			if (isMap) {
+				if (wantedType.match(CTPath(["Map"], [CTPath(["String"], _), _])) || wantedType.match(CTPath(["StringMap"], [_]))) {
+					keyHint = 1;
+				} else if (wantedType.match(CTPath(["Map"], [CTPath(["Int"], _), _])) || wantedType.match(CTPath(["IntMap"], [_]))) {
+					keyHint = 2;
+				} else if (wantedType.match(CTPath(["Map"], [CTPath(["Enum"], _), _])) || wantedType.match(CTPath(["EnumMap"], [_, _]))) {
+					keyHint = 3;
+				} else {
+					keyHint = 4;
+				}
+			}
 		}
 		if (!isMap && arr.length > 0) {
 			isMap = Tools.expr(arr[0]).match(EBinop(OpArrowFn, _, _));
 		}
 
 		if (isMap) {
-			if (wantedType != null) {
-				// Typed empty/specialized map: delegate to AST to preserve exact key type selection
-				var idx = addExpr(fullNode);
-				emit(OpCode.abx(OP_EXEC_AST, dst, idx));
-				return;
-			}
 			var count = arr.length;
-			if (count > 120) {
-				var idx = addExpr(fullNode);
-				emit(OpCode.abx(OP_EXEC_AST, dst, idx));
-				return;
-			}
 			var saved = regTop;
-			var base = count > 0 ? allocRegs(count * 2) : 0;
-			for (i in 0...count) {
-				switch (Tools.expr(arr[i])) {
-					case EBinop(OpArrowFn, kExpr, vExpr):
-						compileExpr(kExpr, base + i * 2, true);
-						compileExpr(vExpr, base + i * 2 + 1, true);
-					default:
-						throw new CompileFallback();
+			if (count <= 120) {
+				var base = count > 0 ? allocRegs(count * 2) : 0;
+				for (i in 0...count) {
+					switch (Tools.expr(arr[i])) {
+						case EBinop(OpArrowFn, kExpr, vExpr):
+							compileExpr(kExpr, base + i * 2, true);
+							compileExpr(vExpr, base + i * 2 + 1, true);
+						default:
+							throw new CompileFallback();
+					}
 				}
+				emit(OpCode.abc(OP_NEW_MAP, dst, base, count));
+				emit(keyHint);
+			} else {
+				var mapReg = allocReg();
+				var startIdx = 0;
+				if (keyHint == 0) {
+					var firstBase = allocRegs(2);
+					switch (Tools.expr(arr[0])) {
+						case EBinop(OpArrowFn, kExpr, vExpr):
+							compileExpr(kExpr, firstBase, true);
+							compileExpr(vExpr, firstBase + 1, true);
+						default:
+							throw new CompileFallback();
+					}
+					emit(OpCode.abc(OP_NEW_MAP, mapReg, firstBase, 1));
+					emit(0);
+					startIdx = 1;
+				} else {
+					emit(OpCode.abc(OP_NEW_MAP, mapReg, 0, 0));
+					emit(keyHint);
+				}
+				var kReg = allocReg();
+				var vReg = allocReg();
+				for (i in startIdx...count) {
+					switch (Tools.expr(arr[i])) {
+						case EBinop(OpArrowFn, kExpr, vExpr):
+							compileExpr(kExpr, kReg, true);
+							compileExpr(vExpr, vReg, true);
+							emit(OpCode.abc(OP_SET_INDEX, mapReg, kReg, vReg));
+						default:
+							throw new CompileFallback();
+					}
+				}
+				if (dst != mapReg) emit(OpCode.abc(OP_MOVE, dst, mapReg, 0));
 			}
-			emit(OpCode.abc(OP_NEW_MAP, dst, base, count));
 			freeTo(saved);
 		} else {
 			var count = arr.length;
 			if (count > 240) {
 				// Build incrementally for very large array literals
-				emit(OpCode.abc(OP_NEW_ARRAY, dst, 0, 0));
 				var saved = regTop;
+				var arrReg = allocReg();
+				emit(OpCode.abc(OP_NEW_ARRAY, arrReg, 0, 0));
 				var pushName = addName("push");
 				var base = allocRegs(2);
 				for (item in arr) {
-					emit(OpCode.abc(OP_MOVE, base, dst, 0));
+					emit(OpCode.abc(OP_MOVE, base, arrReg, 0));
 					compileExpr(item, base + 1, true);
 					emit(OpCode.abc(OP_CALL_METHOD, base + 1, base, 1));
 					emit(pushName);
 					emit(methodIcCount++);
 				}
+				if (dst != arrReg) emit(OpCode.abc(OP_MOVE, dst, arrReg, 0));
 				freeTo(saved);
 				return;
 			}
@@ -1587,9 +1642,11 @@ class Compiler {
 	}
 
 	function compileTry(tryExpr:Expr, errName:String, catchExpr:Expr, dst:Int, needResult:Bool):Void {
+		var saved = regTop;
+		var resReg = needResult ? allocReg() : dst;
 		var startPc = code.length;
 		var savedTry = pushScope();
-		compileExpr(tryExpr, dst, needResult);
+		compileExpr(tryExpr, resReg, needResult);
 		popScope(savedTry);
 		var endPc = code.length;
 		var jmpAfterCatch = emitJump(OP_JMP, 0);
@@ -1604,10 +1661,12 @@ class Compiler {
 			emit(OpCode.abc(OP_NEW_CELL, errLocal.reg, rawReg, 0));
 			errReg = rawReg;
 		}
-		compileExpr(catchExpr, dst, needResult);
+		compileExpr(catchExpr, resReg, needResult);
 		popScope(savedCatch);
 
 		patchJump(jmpAfterCatch, code.length);
+		if (needResult && dst != resReg) emit(OpCode.abc(OP_MOVE, dst, resReg, 0));
+		freeTo(saved);
 		tryTable.push({
 			startPc: startPc,
 			endPc: endPc,
