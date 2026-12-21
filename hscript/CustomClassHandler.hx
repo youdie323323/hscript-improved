@@ -16,6 +16,7 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 
 	private var __interp:Interp;
 	private var __staticFields:Array<String> = [];
+	private var __methodProtos:Map<String, hscript.vm.Proto> = new Map();
 
 	public var __allowSetGet:Bool = true;
 
@@ -47,6 +48,7 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 	@:access(hscript.Interp)
 	function initStatic() {
 		__interp = new Interp();
+		__interp.useBytecode = ogInterp.useBytecode;
 		__interp.errorHandler = ogInterp.errorHandler;
 		__interp.importFailedCallback = ogInterp.importFailedCallback;
 
@@ -74,7 +76,18 @@ class CustomClassHandler implements IHScriptCustomConstructor implements IHScrip
 			}
 
 			if(staticField && isValid) {
-				__interp.exprReturn(e);
+				if (__interp.useBytecode) {
+					switch (Tools.expr(e)) {
+						case EFunction(params, fexpr, fnName, _, _, _, _, _, _, _):
+							var proto = hscript.vm.Compiler.compileFunction(params, fexpr, fnName);
+							var vc = new hscript.vm.Proto.VmClosure(proto, null, __interp);
+							__interp.variables.set(fnName, hscript.vm.Vm.wrapClosure(vc));
+						default:
+							__interp.exprReturn(e);
+					}
+				} else {
+					__interp.exprReturn(e);
+				}
 				__staticFields.push(fieldName);
 				fields.remove(e);
 			}

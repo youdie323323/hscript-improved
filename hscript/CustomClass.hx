@@ -41,6 +41,7 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 		this.__class = __class;
 
 		__interp = new Interp();
+		__interp.useBytecode = __class.ogInterp.useBytecode;
 		__interp.errorHandler = __class.__interp.errorHandler;
 		__interp.importFailedCallback = __class.__interp.importFailedCallback;
 		@:privateAccess __interp.__staticOwner = __class;
@@ -60,15 +61,30 @@ class CustomClass implements IHScriptCustomClassBehaviour {
 
 		for (f in __class.fields) {
 			var nf:Null<String> = null;
+			var compiledMethod:Bool = false;
 			switch (Tools.expr(f)) {
 				case EVar(n): __class__fields.push(n);
-				case EFunction(_, _, n, _, _, _, isOverride): 
+				case EFunction(params, fexpr, n, _, _, _, isOverride): 
 					if(isOverride) __overrideFields.push(n);
 					__class__fields.push(n);
 					nf = n;
+					if (__interp.useBytecode && n != null) {
+						var proto = __class.__methodProtos.get(n);
+						if (proto == null) {
+							proto = hscript.vm.Compiler.compileFunction(params, fexpr, n);
+							__class.__methodProtos.set(n, proto);
+						}
+						if (proto.fallbackExpr == null) {
+							var vc = new hscript.vm.Proto.VmClosure(proto, null, __interp);
+							__interp.variables.set(n, hscript.vm.Vm.wrapClosure(vc));
+							compiledMethod = true;
+						}
+					}
 				default: continue;
 			}
-			@:privateAccess __interp.exprReturn(f);
+			if (!compiledMethod) {
+				@:privateAccess __interp.exprReturn(f);
+			}
 			if (nf != null)
 				@:privateAccess __interp.variableCache.cache(nf, VCustomClass);
 		}

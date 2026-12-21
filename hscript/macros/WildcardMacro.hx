@@ -24,7 +24,7 @@ final class WildcardMacro { // uses rtti to store type names
 		#if macro
 		if(!__has_gen) {
 			__has_gen = true;
-			Context.onGenerate(_ -> {
+			Context.onGenerate(types -> {
 				switch Context.getType('hscript.macros.WildcardMacro') {
 					case TInst(t, _):
 						final meta = t.get().meta;
@@ -32,11 +32,11 @@ final class WildcardMacro { // uses rtti to store type names
 							final arr:Array<Expr> = [
 								macro $v {
 									[
-										for(i in Context.getAllModuleTypes()) {
+										for(i in types) {
 											final typeName = switch i {
-												case TClassDecl(cls):
+												case TInst(cls, _):
 													cls.toString();
-												case TEnumDecl(enum_):
+												case TEnum(enum_, _):
 													enum_.toString();
 												case _: null;
 											}

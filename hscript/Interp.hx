@@ -40,6 +40,9 @@ import hscript.HEnum.HEnumValue;
 import haxe.CallStack;
 import hscript.utils.UsingHandler;
 import hscript.utils.UnsafeReflect;
+import hscript.vm.Compiler;
+import hscript.vm.Proto;
+import hscript.vm.Vm;
 import haxe.PosInfos;
 import hscript.Expr;
 import haxe.Constraints.IMap;
@@ -120,12 +123,20 @@ class Interp {
 						_scriptObjectType = SObject;
 				}
 			default: // Null or other
-				__instanceFields?.clear();
+				if (__instanceFields != null) __instanceFields.clear();
 				_scriptObjectType = SNull;
 		}
 		hasScriptObject = v != null;
+		if (variableCache != null) variableCache.invalidate();
 		return scriptObject = v;
 	}
+
+	/** When true (default), executes scripts via the register-based bytecode VM. */
+	public var useBytecode:Bool = true;
+	var _vmFramePool:Array<Array<Dynamic>> = [];
+	var _vmClosures:ObjectMap<Dynamic, VmClosure> = new ObjectMap();
+	var _vmProto:Null<Proto> = null;
+	var _vmPc:Int = 0;
 
 	var inCustomClass(default, null):Bool = false;
 
@@ -242,12 +253,17 @@ class Interp {
 		variables.clear();
 		customClasses.clear();
 		usingHandler.clear();
+		_vmClosures.clear();
+		_vmFramePool.resize(0);
+		_vmProto = null;
 		invalidateCache();
 		scriptObject = null;
 	}
 
 	public function posInfos():PosInfos {
 		#if hscriptPos
+		if (_vmProto != null)
+			return cast {fileName: _vmProto.origin, lineNumber: _vmProto.getLine(_vmPc)};
 		if (curExpr != null)
 			return cast {fileName: curExpr.origin, lineNumber: curExpr.line};
 		#end
@@ -613,10 +629,52 @@ class Interp {
 		}
 	}
 
+	public function compile(expr:Expr):Proto {
+		return Compiler.compile(expr);
+	}
+
+	public function executeProto(proto:Proto):Dynamic {
+		return Vm.executeTop(this, proto);
+	}
+
+	public function callVm(name:String, ?args:Array<Dynamic>):Dynamic {
+		if (!variables.exists(name)) return null;
+		final fn = variables.get(name);
+		if (fn == null) return null;
+		final vc = _vmClosures.get(fn);
+		if (vc != null) {
+			try {
+				return Vm.callClosureFromHaxe(vc, args);
+			} catch (e:Error) {
+				if (errorHandler != null) errorHandler(e);
+				else throw e;
+				return null;
+			} catch (e:Dynamic) {
+				var errStr = printCallStack ? Std.string(e) + "\n" + CallStack.toString(CallStack.exceptionStack(true)) : Std.string(e);
+				if (errorHandler != null) {
+					#if hscriptPos
+					var line = _vmProto != null ? _vmProto.getLine(_vmPc) : 0;
+					var origin = _vmProto != null ? _vmProto.origin : "hscript";
+					errorHandler(new Error(ECustom(errStr), 0, 0, origin, line));
+					#else
+					errorHandler(Error.ECustom(errStr));
+					#end
+				} else throw e;
+				return null;
+			}
+		}
+		if (Reflect.isFunction(fn))
+			return Reflect.callMethod(null, fn, args == null ? _EMPTY_ARGS : args);
+		return null;
+	}
+
 	public function execute(expr:Expr):Dynamic {
+		if (useBytecode) {
+			return Vm.executeTop(this, Compiler.compile(expr));
+		}
 		depth = 0;
-		(locals ??= new Map()).clear();
-		(declared ??= []).resize(0);
+		if (locals == null) locals = new Map(); else locals.clear();
+		if (declared == null) declared = []; else declared.resize(0);
 		return exprReturn(expr);
 	}
 
@@ -679,7 +737,14 @@ class Interp {
 	}
 
 	public inline function error(e:#if hscriptPos ErrorDef #else Error #end, rethrow = false):Dynamic {
-		#if hscriptPos var e = new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line); #end
+		#if hscriptPos
+		var e = if (_vmProto != null)
+			new Error(e, 0, 0, _vmProto.origin, _vmProto.getLine(_vmPc));
+		else if (curExpr != null)
+			new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line);
+		else
+			new Error(e, 0, 0, "hscript", 0);
+		#end
 
 		if(!rethrow) 
 			throw e;
@@ -690,7 +755,14 @@ class Interp {
 	}
 
 	public inline function warn(e:#if hscriptPos ErrorDef #else Error #end) {
-		#if hscriptPos var e = new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line); #end
+		#if hscriptPos
+		var e = if (_vmProto != null)
+			new Error(e, 0, 0, _vmProto.origin, _vmProto.getLine(_vmPc));
+		else if (curExpr != null)
+			new Error(e, curExpr.pmin, curExpr.pmax, curExpr.origin, curExpr.line);
+		else
+			new Error(e, 0, 0, "hscript", 0);
+		#end
 		
 		if(warnHandler != null)
 			warnHandler(e);
@@ -711,6 +783,56 @@ class Interp {
 			return (cast o:Property).get(isBypassAccessor);
 		else
 			return o;
+	}
+
+	/** Fast global assignment used by the bytecode VM (locals are already resolved to registers). */
+	function assignGlobal(id:String, v:Dynamic):Dynamic {
+		var r = cachedAssignValue(id, v);
+		if (r != _ASSIGN_FALLBACK) return r;
+		return assignIdentSlow(id, v, false);
+	}
+
+	/** Fast global resolution used by the bytecode VM (skips StringTools.trim and locals Map lookup). */
+	function resolveGlobal(id:String, doException:Bool = true, allowProperty:Bool = true):Dynamic {
+		if (inCustomClass && id == 'super') {
+			var customClass:IHScriptCustomClassBehaviour = cast scriptObject;
+			var superClass = customClass.hget('superClass');
+			return superClass == null ? customClass.hget('superConstructor') : superClass;
+		}
+		if (cacheValid) {
+			var loc = variableCache.getCache(id);
+			if (loc != null) {
+				return switch (loc) {
+					case VLocal: getProperty(variables.get(id), id, allowProperty);
+					case VPublic: getProperty(publicVariables.get(id), id, allowProperty);
+					case VStatic: getProperty(staticVariables.get(id), id, allowProperty);
+					case VScriptObject: isBypassAccessor ? UnsafeReflect.field(scriptObject, id) : UnsafeReflect.getProperty(scriptObject, id);
+					case VScriptObjectGetter: UnsafeReflect.getProperty(scriptObject, 'get_$id')();
+					case VClassStatic: __staticOwner.getField(id, allowProperty);
+					case VCustomClass: (cast scriptObject : IHScriptCustomAccessBehaviour).hget(id);
+					case VCustomClassBypass:
+						var obj:IHScriptCustomAccessBehaviour = cast scriptObject;
+						obj.__allowSetGet = false;
+						var res = obj.hget(id);
+						obj.__allowSetGet = true;
+						res;
+					case VBehaviourClass: (cast scriptObject : IHScriptCustomBehaviour).hget(id);
+					case VAccessBehaviour: (cast scriptObject : IHScriptCustomAccessBehaviour).hget(id);
+					case VAccessBehaviourBypass:
+						var obj:IHScriptCustomAccessBehaviour = cast scriptObject;
+						obj.__allowSetGet = false;
+						var res = obj.hget(id);
+						obj.__allowSetGet = true;
+						res;
+					case VNotFound:
+						final cached = variableCache.cacheType(id);
+						if (cached != null) return cached;
+						if (doException) error(EUnknownVariable(id));
+						null;
+				}
+			}
+		}
+		return resolve(id, doException, allowProperty);
 	}
 
 	public function resolve(id:String, doException:Bool = true, allowProperty:Bool = true):Dynamic {
@@ -878,7 +1000,8 @@ class Interp {
 	public static var importRedirects:Map<String, String>;
 	public static function getImportRedirect(className:String):String {
 		if(importRedirects == null) return className;
-		return importRedirects.get(className) ?? className;
+		var r = importRedirects.get(className);
+		return r != null ? r : className;
 	}
 
 	public var localImportRedirects:Map<String, String>;
@@ -887,10 +1010,12 @@ class Interp {
 		if (importRedirects != null)
 			redirect = importRedirects.get(className);
 
-		if (localImportRedirects != null)
-			redirect = localImportRedirects.get(className);
+		if (localImportRedirects != null) {
+			var lr = localImportRedirects.get(className);
+			if (lr != null) redirect = lr;
+		}
 
-		return redirect ?? className;
+		return redirect != null ? redirect : className;
 	}
 
 	/** Handles `class Foo { ... }` declarations (extracted from the expr() switch). **/

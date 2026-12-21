@@ -203,14 +203,14 @@ class Bytes {
 		case EPackage(n):
 			doEncodeString(n == null ? "" : n);
 		case EImport(c, asName, isUsing, isWildcard):
-			doEncodeBoolean(isUsing ?? false);
+			doEncodeBoolean(isUsing == true);
 			doEncodeString(c);
 			doEncodeString(asName == null ? "" : asName);
-			doEncodeBoolean(isWildcard ?? false);
+			doEncodeBoolean(isWildcard == true);
 		case EClass(name, fields, extend, interfaces, isFinal, _):
 			doEncodeString(name);
 			doEncodeString(extend == null ? "" : extend);
-			doEncodeBoolean(isFinal ?? false);
+			doEncodeBoolean(isFinal == true);
 			// interfaces
 			if( interfaces.length >= 255 ) throw "assert";
 			bout.addByte(interfaces.length);
@@ -222,7 +222,7 @@ class Bytes {
 			for( e in fields )
 				doEncode(e);
 		case EEnum(en, abs):
-			final isAbstract:Bool = abs ?? false;
+			final isAbstract:Bool = abs == true;
 			doEncodeBoolean(isAbstract);
 			encodeType(en.underlyingType);
 			doEncodeString(en.name);
@@ -253,18 +253,18 @@ class Bytes {
 			else
 				doEncode(e);
 
-			doEncodeBoolean(pub ?? false);
-			doEncodeBoolean(st ?? false);
-			doEncodeBoolean(prv ?? false);
-			doEncodeBoolean(fn ?? false);
-			doEncodeBoolean(inl ?? false);
+			doEncodeBoolean(pub == true);
+			doEncodeBoolean(st == true);
+			doEncodeBoolean(prv == true);
+			doEncodeBoolean(fn == true);
+			doEncodeBoolean(inl == true);
 
 			if(g == null) doEncodeNull();
 			else bout.addByte(g);
 			if(s == null) doEncodeNull();
 			else bout.addByte(s);
 
-			doEncodeBoolean(iv ?? false);
+			doEncodeBoolean(iv == true);
 		case EParent(e):
 			doEncode(e);
 		case EBlock(el):
@@ -274,7 +274,7 @@ class Bytes {
 		case EField(e,f,s):
 			doEncode(e);
 			doEncodeString(f);
-			doEncodeBoolean(s ?? false);
+			doEncodeBoolean(s == true);
 		case EBinop(op,e1,e2):
 			doEncodeBinop(op);
 			doEncode(e1);
@@ -315,12 +315,12 @@ class Bytes {
 			doEncodeString(name == null?"":name);
 			encodeType(t);
 
-			doEncodeBoolean(pub ?? false);
-			doEncodeBoolean(st ?? false);
-			doEncodeBoolean(ov ?? false);
-			doEncodeBoolean(prv ?? false);
-			doEncodeBoolean(fn ?? false);
-			doEncodeBoolean(inl ?? false);
+			doEncodeBoolean(pub == true);
+			doEncodeBoolean(st == true);
+			doEncodeBoolean(ov == true);
+			doEncodeBoolean(prv == true);
+			doEncodeBoolean(fn == true);
+			doEncodeBoolean(inl == true);
 		case EReturn(e):
 			if( e == null )
 				bout.addByte(255);

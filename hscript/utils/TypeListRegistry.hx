@@ -7,7 +7,8 @@ import hscript.macros.WildcardMacro;
 class TypeListRegistry {
     static var list(default, null):StringMap<Array<String>>;
     public static function get(pkg:String) {
-        final map = list ??= WildcardMacro.getTypes();
+        if (list == null) list = WildcardMacro.getTypes();
+        final map = list;
         return map != null ? map.get(pkg) : null;
     }
 }
